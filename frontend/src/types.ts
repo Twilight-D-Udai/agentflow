@@ -1,6 +1,30 @@
 export type ProviderId = "anthropic" | "ollama" | "demo";
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
-export type AgentRole = "planner" | "researcher" | "analyst" | "reviewer" | "synthesizer" | "system";
+export type AgentRole =
+  | "planner"
+  | "researcher"
+  | "analyst"
+  | "builder"
+  | "reviewer"
+  | "synthesizer"
+  | "system";
+
+export interface CodeArtifactItem {
+  filename: string;
+  language: string;
+  purpose: string;
+  code: string;
+  run_instructions?: string;
+}
+
+export interface CodeBundleItem {
+  step_index: number;
+  subtask_title: string;
+  summary: string;
+  files: CodeArtifactItem[];
+  setup_commands?: string[];
+  verification_notes?: string[];
+}
 
 export interface ProviderInfo {
   id: ProviderId;

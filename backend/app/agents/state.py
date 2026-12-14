@@ -9,7 +9,7 @@ class SubtaskState(TypedDict):
     step_index: int
     title: str
     description: str
-    assigned_agent: Literal["researcher", "analyst"]
+    assigned_agent: Literal["researcher", "analyst", "builder"]
     status: Literal["pending", "in_progress", "completed", "failed"]
     depends_on: list[int]
     output: str | None
@@ -24,7 +24,7 @@ class AgentFlowState(TypedDict):
     strategy_summary: str
     subtasks: list[SubtaskState]
     active_subtask_index: int | None
-    next_agent: Literal["researcher", "analyst", "reviewer", "synthesizer", "cancelled"]
+    next_agent: Literal["researcher", "analyst", "builder", "reviewer", "synthesizer", "cancelled"]
     shared_memory: dict[str, Any]
     revision_count: int
     max_revisions: int

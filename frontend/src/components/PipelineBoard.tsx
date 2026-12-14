@@ -1,4 +1,13 @@
-import { Brain, CheckCircle2, ClipboardCheck, FileSearch, LineChart, Loader2, Sparkles } from "lucide-react";
+import {
+  Brain,
+  CheckCircle2,
+  ClipboardCheck,
+  Code2,
+  FileSearch,
+  LineChart,
+  Loader2,
+  Sparkles,
+} from "lucide-react";
 import type { TaskDetail } from "../types";
 
 interface Props {
@@ -23,6 +32,12 @@ const STAGES = [
     label: "Analyst Agent",
     desc: "Synthesizes insights, risks & strategy",
     icon: LineChart,
+  },
+  {
+    key: "builder",
+    label: "Builder Agent",
+    desc: "Writes runnable code & implementation",
+    icon: Code2,
   },
   {
     key: "reviewer",
@@ -67,8 +82,8 @@ export function PipelineBoard({ task }: Props) {
           const Icon = stage.icon;
           const isActive = task.status === "running" && task.current_agent === stage.key;
           const isDone =
-            task.status === "completed" ||
-            (seenRoles.has(stage.key) && task.current_agent !== stage.key);
+            (seenRoles.has(stage.key) && task.current_agent !== stage.key) ||
+            (task.status === "completed" && stage.key !== "builder");
 
           return (
             <div

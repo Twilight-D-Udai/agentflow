@@ -170,3 +170,33 @@ def test_normalize_database_url() -> None:
     assert normalize_database_url("postgres://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
     assert normalize_database_url("postgresql://u:p@host/db") == "postgresql+psycopg://u:p@host/db"
     assert normalize_database_url("sqlite:///./agentflow.db") == "sqlite:///./agentflow.db"
+
+
+def test_code_builder_agent_generates_code_artifacts(tmp_path: Path) -> None:
+    client, SessionLocal = _make_test_client(tmp_path)
+
+    with SessionLocal() as db:
+        task = create_task_record(
+            db=db,
+            prompt="Build a Python trading analyzer that predicts trend outcomes.",
+            title=None,
+            provider="demo",
+            model=None,
+            max_revisions=1,
+        )
+        task_id = task.id
+
+    run_task_synchronously(task_id=task_id, session_factory=SessionLocal)
+
+    detail = client.get(f"/api/tasks/{task_id}").json()
+    assert detail["status"] == "completed"
+    assigned_agents = {sub["assigned_agent"] for sub in detail["subtasks"]}
+    assert "builder" in assigned_agents
+
+    memory_map = {m["memory_key"]: m["value_json"] for m in detail["memories"]}
+    assert "code_artifacts" in memory_map
+    bundles = memory_map["code_artifacts"]
+    assert len(bundles) >= 1
+    assert bundles[0]["files"][0]["filename"] == "trading_analyzer.py"
+    assert "def analyze_series" in bundles[0]["files"][0]["code"]
+    assert "```python" in detail["final_response"]

@@ -5,7 +5,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-AgentRole = Literal["planner", "researcher", "analyst", "reviewer", "synthesizer", "system"]
+AgentRole = Literal["planner", "researcher", "analyst", "builder", "reviewer", "synthesizer", "system"]
 TaskStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 ProviderName = Literal["anthropic", "ollama", "demo"]
 
@@ -19,7 +19,7 @@ class PlannedSubtaskSpec(BaseModel):
     step_index: int = Field(ge=1)
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(min_length=5)
-    assigned_agent: Literal["researcher", "analyst"]
+    assigned_agent: Literal["researcher", "analyst", "builder"]
     depends_on: list[int] = Field(default_factory=list)
 
 
@@ -49,6 +49,25 @@ class AnalysisOutput(BaseModel):
     structured_summary: str
 
 
+class CodeArtifact(BaseModel):
+    """Single runnable code file produced by the Builder Agent."""
+
+    filename: str = Field(min_length=1, max_length=120)
+    language: str = Field(default="python", max_length=32)
+    purpose: str
+    code: str = Field(min_length=10)
+    run_instructions: str = ""
+
+
+class BuilderOutput(BaseModel):
+    """Structured code deliverables emitted by the Builder Agent."""
+
+    summary: str
+    files: list[CodeArtifact] = Field(min_length=1, max_length=4)
+    setup_commands: list[str] = Field(default_factory=list)
+    verification_notes: list[str] = Field(default_factory=list)
+
+
 class ReviewOutput(BaseModel):
     """Quality evaluation emitted by the Reviewer Agent."""
 
@@ -57,7 +76,7 @@ class ReviewOutput(BaseModel):
     strengths: list[str] = Field(default_factory=list)
     gaps_or_errors: list[str] = Field(default_factory=list)
     revision_instructions: str = ""
-    revision_agent: Literal["researcher", "analyst"] = "analyst"
+    revision_agent: Literal["researcher", "analyst", "builder"] = "analyst"
 
 
 # --- API Request / Response Schemas ---

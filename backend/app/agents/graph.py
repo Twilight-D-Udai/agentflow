@@ -10,6 +10,7 @@ from langgraph.graph import END, START, StateGraph
 
 from app.agents.demo_content import (
     build_demo_analysis,
+    build_demo_builder_output,
     build_demo_final_response,
     build_demo_plan,
     build_demo_research,
@@ -17,7 +18,13 @@ from app.agents.demo_content import (
 )
 from app.agents.state import AgentFlowState, SubtaskState
 from app.llm.factory import AgentLLMClient
-from app.schemas import AnalysisOutput, PlannerOutput, ResearchOutput, ReviewOutput
+from app.schemas import (
+    AnalysisOutput,
+    BuilderOutput,
+    PlannerOutput,
+    ResearchOutput,
+    ReviewOutput,
+)
 
 
 @dataclass
@@ -63,9 +70,11 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         system_prompt = (
             "You are the Planner Agent in AgentFlow, a multi-agent AI task automation system. "
             "Break down the user's task into 2 to 5 clear, sequential or parallel subtasks. "
-            "Assign each subtask ONLY to 'researcher' (information gathering, context, requirements, facts) "
-            "or 'analyst' (synthesis, comparison, technical design, calculations, recommendations). "
-            "Ensure later subtasks reference earlier step_index dependencies via depends_on."
+            "Assign each subtask ONLY to 'researcher' (information gathering, context, requirements, facts), "
+            "'analyst' (synthesis, comparison, technical design, calculations, recommendations), or "
+            "'builder' (writing complete, runnable code files, scripts, APIs, or implementations). "
+            "Whenever the user asks to make, build, create, code, implement, or automate software/tools, "
+            "include at least one 'builder' subtask after research/analysis via depends_on."
         )
         user_prompt = f"User Task:\n{state['user_prompt']}"
 
@@ -100,7 +109,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         callbacks.on_activity(
             "planner",
             "plan_created",
-            f"Created {len(subtasks)} subtasks and delegated them to Researcher and Analyst agents.",
+            f"Created {len(subtasks)} subtasks and delegated them to specialized agents.",
             {"subtask_count": len(subtasks), "task_title": plan_output.task_title},
         )
 
@@ -286,6 +295,83 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
 
         return {"subtasks": subtasks, "shared_memory": memory, "active_subtask_index": None}
 
+    def builder_node(state: AgentFlowState) -> dict[str, Any]:
+        if callbacks.is_cancelled():
+            return {"cancelled": True, "next_agent": "cancelled"}
+
+        idx = state["active_subtask_index"]
+        if idx is None:
+            return {"next_agent": "reviewer"}
+
+        subtasks = [dict(s) for s in state["subtasks"]]
+        subtask: SubtaskState = subtasks[idx]  # type: ignore[assignment]
+        subtask["status"] = "in_progress"
+        callbacks.on_agent_start(
+            "builder",
+            f"Builder Agent writing code for Step {subtask['step_index']}: {subtask['title']}",
+        )
+        callbacks.on_subtask_updated(subtask)
+
+        memory = dict(state["shared_memory"])
+        research_findings = memory.get("research_findings", [])
+        analysis_insights = memory.get("analysis_insights", [])
+        prior_code = list(memory.get("code_artifacts", []))
+        review_feedback = memory.get("review_feedback")
+
+        system_prompt = (
+            "You are the Builder Agent (Code Builder) in AgentFlow. Using the research and analysis "
+            "in shared memory, write complete, clean, runnable source code files (no placeholders or TODO stubs). "
+            "Provide exact filenames, language identifiers, and clear run instructions. "
+            "If reviewer feedback is present, fix every code or edge-case gap identified."
+        )
+        user_prompt = (
+            f"Overall Goal: {state['user_prompt']}\n"
+            f"Subtask Step {subtask['step_index']}: {subtask['title']}\n"
+            f"Instructions: {subtask['description']}\n\n"
+            f"Research Findings:\n{json.dumps(research_findings, indent=2)}\n\n"
+            f"Analysis Insights:\n{json.dumps(analysis_insights, indent=2)}\n\n"
+            f"Reviewer Feedback (if revision):\n{json.dumps(review_feedback, indent=2)}"
+        )
+
+        output = llm.generate_structured(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            schema=BuilderOutput,
+            demo_builder=lambda: build_demo_builder_output(state["user_prompt"]),
+        )
+
+        file_sections = []
+        for f in output.files:
+            file_sections.append(
+                f"### {f.filename}\n{f.purpose}\n```{f.language}\n{f.code.rstrip()}\n```"
+                + (f"\nRun: `{f.run_instructions}`" if f.run_instructions else "")
+            )
+        subtask["status"] = "completed"
+        subtask["output"] = f"{output.summary}\n\n" + "\n\n".join(file_sections)
+
+        code_entry = {
+            "step_index": subtask["step_index"],
+            "subtask_title": subtask["title"],
+            **output.model_dump(),
+        }
+        prior_code.append(code_entry)
+        memory["code_artifacts"] = prior_code
+        memory["plan"] = subtasks
+
+        callbacks.on_subtask_updated(subtask)
+        callbacks.on_memory_updated("code_artifacts", "builder", prior_code)
+        callbacks.on_activity(
+            "builder",
+            "code_built",
+            f"Generated {len(output.files)} code file(s) for Step {subtask['step_index']} ('{subtask['title']}').",
+            {
+                "step_index": subtask["step_index"],
+                "filenames": [f.filename for f in output.files],
+            },
+        )
+
+        return {"subtasks": subtasks, "shared_memory": memory, "active_subtask_index": None}
+
     def reviewer_node(state: AgentFlowState) -> dict[str, Any]:
         if callbacks.is_cancelled():
             return {"cancelled": True, "next_agent": "cancelled"}
@@ -295,16 +381,18 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         subtasks = [dict(s) for s in state["subtasks"]]
 
         system_prompt = (
-            "You are the Reviewer Agent in AgentFlow. Critically evaluate all research findings "
-            "and analytical outputs against the original user task for accuracy, completeness, "
-            "and actionability. Approve if quality_score >= 80 and no critical gaps remain; "
-            "otherwise set approved=false and provide clear revision_instructions."
+            "You are the Reviewer Agent in AgentFlow. Critically evaluate all research findings, "
+            "analytical outputs, and any generated code artifacts against the original user task for "
+            "accuracy, completeness, and actionability. Approve if quality_score >= 80 and no critical "
+            "gaps remain; otherwise set approved=false, pick revision_agent ('researcher', 'analyst', or 'builder'), "
+            "and provide clear revision_instructions."
         )
         user_prompt = (
             f"Original Task: {state['user_prompt']}\n"
             f"Revision Iteration: {state['revision_count']} of {state['max_revisions']}\n\n"
             f"Research Findings:\n{json.dumps(memory.get('research_findings', []), indent=2)}\n\n"
-            f"Analysis Insights:\n{json.dumps(memory.get('analysis_insights', []), indent=2)}"
+            f"Analysis Insights:\n{json.dumps(memory.get('analysis_insights', []), indent=2)}\n\n"
+            f"Code Artifacts:\n{json.dumps(memory.get('code_artifacts', []), indent=2)}"
         )
 
         review = llm.generate_structured(
@@ -375,9 +463,10 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
 
         system_prompt = (
             "You are the Final Synthesizer in AgentFlow. Combine the validated outputs from the "
-            "Planner, Researcher, Analyst, and Reviewer agents into a clear, well-structured Markdown "
-            "response for the user. Include an Executive Summary, Key Findings, Analysis & "
-            "Recommendations, and a brief Quality Note."
+            "Planner, Researcher, Analyst, Builder, and Reviewer agents into a clear, well-structured Markdown "
+            "response for the user. Include an Executive Summary, Key Findings, Analysis & Recommendations, "
+            "any Generated Code blocks (with filenames and run instructions) if code_artifacts exist, "
+            "and a brief Quality Note."
         )
         user_prompt = (
             f"Task Title: {state['task_title']}\n"
@@ -393,6 +482,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
                 title=state["task_title"],
                 research_findings=memory.get("research_findings", []),
                 analysis_insights=memory.get("analysis_insights", []),
+                code_artifacts=memory.get("code_artifacts", []),
                 review_feedback=memory.get("review_feedback", {}),
             ),
         )
@@ -409,7 +499,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         if state.get("cancelled"):
             return END
         next_agent = state.get("next_agent")
-        if next_agent in ("researcher", "analyst", "reviewer"):
+        if next_agent in ("researcher", "analyst", "builder", "reviewer"):
             return next_agent
         return "reviewer"
 
@@ -425,6 +515,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
     graph.add_node("coordinator", coordinator_node)
     graph.add_node("researcher", researcher_node)
     graph.add_node("analyst", analyst_node)
+    graph.add_node("builder", builder_node)
     graph.add_node("reviewer", reviewer_node)
     graph.add_node("synthesizer", synthesizer_node)
 
@@ -436,12 +527,14 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         {
             "researcher": "researcher",
             "analyst": "analyst",
+            "builder": "builder",
             "reviewer": "reviewer",
             END: END,
         },
     )
     graph.add_edge("researcher", "coordinator")
     graph.add_edge("analyst", "coordinator")
+    graph.add_edge("builder", "coordinator")
     graph.add_conditional_edges(
         "reviewer",
         route_from_reviewer,

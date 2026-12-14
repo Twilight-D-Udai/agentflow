@@ -15,9 +15,9 @@ import { TaskInspector } from "./components/TaskInspector";
 import type { ProviderId, ProviderInfo, TaskDetail, TaskSummary } from "./types";
 
 const EXAMPLE_PROMPTS = [
+  "Build a Python trading analyzer script with SMA, RSI, and trend signal scoring.",
   "Design a fault-tolerant event-driven architecture for processing 10,000 webhook events/sec.",
   "Create a launch readiness checklist and risk mitigation plan for a SaaS multi-tenant migration.",
-  "Evaluate adopting local Ollama LLMs vs. Anthropic Claude for an internal customer-support triage workflow.",
 ];
 
 export default function App() {
