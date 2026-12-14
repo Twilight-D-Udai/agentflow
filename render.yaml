@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: agentflow
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DEFAULT_LLM_PROVIDER
+        value: demo
+      - key: MAX_REVISIONS
+        value: "2"
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
