@@ -1,16 +1,7 @@
 import { useMemo, useState } from "react";
-import {
-  Activity,
-  Check,
-  Code2,
-  Copy,
-  Database,
-  Download,
-  FileText,
-  ListChecks,
-  XCircle,
-} from "lucide-react";
-import type { CodeArtifactItem, CodeBundleItem, TaskDetail } from "../types";
+import { Activity, Code2, Database, FileText, ListChecks, XCircle } from "lucide-react";
+import type { CodeBundleItem, TaskDetail } from "../types";
+import { CodeArtifactsPanel } from "./CodeArtifactsPanel";
 
 interface Props {
   task: TaskDetail;
@@ -21,7 +12,6 @@ type TabKey = "response" | "code" | "subtasks" | "memory" | "activity";
 
 export function TaskInspector({ task, onCancel }: Props) {
   const [activeTab, setActiveTab] = useState<TabKey>("response");
-  const [copiedFile, setCopiedFile] = useState<string | null>(null);
 
   const codeBundles = useMemo(() => {
     const entry = task.memories.find((m) => m.memory_key === "code_artifacts");
@@ -29,37 +19,10 @@ export function TaskInspector({ task, onCancel }: Props) {
     return entry.value_json as CodeBundleItem[];
   }, [task.memories]);
 
-  const codeFiles = useMemo(() => {
-    const all: CodeArtifactItem[] = [];
-    for (const bundle of codeBundles) {
-      if (Array.isArray(bundle.files)) {
-        all.push(...bundle.files);
-      }
-    }
-    return all;
-  }, [codeBundles]);
-
-  const handleCopyCode = async (filename: string, code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      setCopiedFile(filename);
-      setTimeout(() => setCopiedFile((prev) => (prev === filename ? null : prev)), 1800);
-    } catch {
-      // clipboard unavailable
-    }
-  };
-
-  const handleDownloadFile = (filename: string, code: string) => {
-    const blob = new Blob([code], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-  };
+  const codeFileCount = useMemo(
+    () => codeBundles.reduce((total, b) => total + (Array.isArray(b.files) ? b.files.length : 0), 0),
+    [codeBundles]
+  );
 
   return (
     <div className="card">
@@ -79,7 +42,7 @@ export function TaskInspector({ task, onCancel }: Props) {
             onClick={() => setActiveTab("code")}
           >
             <Code2 size={15} />
-            Code Builder ({codeFiles.length})
+            Code Builder ({codeFileCount})
           </button>
           <button
             type="button"
@@ -135,67 +98,7 @@ export function TaskInspector({ task, onCancel }: Props) {
         </div>
       )}
 
-      {activeTab === "code" && (
-        <div>
-          {codeFiles.length === 0 ? (
-            <div style={{ color: "var(--text-muted)", fontSize: "0.88rem" }}>
-              No code files generated for this run yet. Ask AgentFlow to build, create, or implement
-              a script/tool to trigger the Builder Agent.
-            </div>
-          ) : (
-            codeBundles.map((bundle) => (
-              <div key={bundle.step_index} style={{ marginBottom: 16 }}>
-                {bundle.summary && (
-                  <p style={{ marginTop: 0, fontSize: "0.88rem", color: "var(--text-muted)" }}>
-                    {bundle.summary}
-                  </p>
-                )}
-                {bundle.files.map((file) => (
-                  <div key={`${bundle.step_index}-${file.filename}`} className="memory-block">
-                    <div className="subtask-head" style={{ marginBottom: 6 }}>
-                      <div>
-                        <strong>{file.filename}</strong>{" "}
-                        <span className="badge badge-queued" style={{ marginLeft: 6 }}>
-                          {file.language}
-                        </span>
-                        <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 3 }}>
-                          {file.purpose}
-                        </div>
-                      </div>
-                      <div style={{ display: "flex", gap: 8 }}>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "5px 10px", fontSize: "0.78rem" }}
-                          onClick={() => handleCopyCode(file.filename, file.code)}
-                        >
-                          {copiedFile === file.filename ? <Check size={14} /> : <Copy size={14} />}
-                          {copiedFile === file.filename ? "Copied" : "Copy"}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          style={{ padding: "5px 10px", fontSize: "0.78rem" }}
-                          onClick={() => handleDownloadFile(file.filename, file.code)}
-                        >
-                          <Download size={14} />
-                          Download
-                        </button>
-                      </div>
-                    </div>
-                    <pre className="memory-pre">{file.code}</pre>
-                    {file.run_instructions && (
-                      <div style={{ fontSize: "0.78rem", color: "var(--text-muted)", marginTop: 8 }}>
-                        Run: <code>{file.run_instructions}</code>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      {activeTab === "code" && <CodeArtifactsPanel bundles={codeBundles} />}
 
       {activeTab === "subtasks" && (
         <div>

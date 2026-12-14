@@ -1,13 +1,13 @@
-"""LangGraph workflow wiring Planner, Researcher, Analyst, Reviewer, and Synthesizer."""
+"""LangGraph workflow wiring Planner, Researcher, Analyst, Builder, Reviewer, and Synthesizer."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
-from typing import Any, Callable
+from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agents.callbacks import WorkflowCallbacks, dependencies_satisfied
 from app.agents.demo_content import (
     build_demo_analysis,
     build_demo_builder_output,
@@ -15,6 +15,14 @@ from app.agents.demo_content import (
     build_demo_plan,
     build_demo_research,
     build_demo_review,
+)
+from app.agents.prompts import (
+    ANALYST_SYSTEM_PROMPT,
+    BUILDER_SYSTEM_PROMPT,
+    PLANNER_SYSTEM_PROMPT,
+    RESEARCHER_SYSTEM_PROMPT,
+    REVIEWER_SYSTEM_PROMPT,
+    SYNTHESIZER_SYSTEM_PROMPT,
 )
 from app.agents.state import AgentFlowState, SubtaskState
 from app.llm.factory import AgentLLMClient
@@ -25,31 +33,6 @@ from app.schemas import (
     ResearchOutput,
     ReviewOutput,
 )
-
-
-@dataclass
-class WorkflowCallbacks:
-    """Hooks invoked by LangGraph nodes to persist state and stream live events."""
-
-    on_agent_start: Callable[[str, str], None] = lambda agent, msg: None
-    on_activity: Callable[[str, str, str, dict[str, Any]], None] = (
-        lambda agent, action, msg, meta: None
-    )
-    on_plan_created: Callable[[str, str, list[SubtaskState]], None] = (
-        lambda title, strategy, subtasks: None
-    )
-    on_subtask_updated: Callable[[SubtaskState], None] = lambda subtask: None
-    on_subtask_added: Callable[[SubtaskState], None] = lambda subtask: None
-    on_memory_updated: Callable[[str, str, Any], None] = lambda key, author, value: None
-    on_review_completed: Callable[[int, bool, int], None] = (
-        lambda score, approved, revision_count: None
-    )
-    is_cancelled: Callable[[], bool] = lambda: False
-
-
-def _dependencies_satisfied(subtask: SubtaskState, all_subtasks: list[SubtaskState]) -> bool:
-    completed_indices = {s["step_index"] for s in all_subtasks if s["status"] == "completed"}
-    return all(dep in completed_indices for dep in subtask.get("depends_on", []))
 
 
 def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
@@ -67,20 +50,9 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
             {"provider": llm.provider, "model": llm.model_name},
         )
 
-        system_prompt = (
-            "You are the Planner Agent in AgentFlow, a multi-agent AI task automation system. "
-            "Break down the user's task into 2 to 5 clear, sequential or parallel subtasks. "
-            "Assign each subtask ONLY to 'researcher' (information gathering, context, requirements, facts), "
-            "'analyst' (synthesis, comparison, technical design, calculations, recommendations), or "
-            "'builder' (writing complete, runnable code files, scripts, APIs, or implementations). "
-            "Whenever the user asks to make, build, create, code, implement, or automate software/tools, "
-            "include at least one 'builder' subtask after research/analysis via depends_on."
-        )
-        user_prompt = f"User Task:\n{state['user_prompt']}"
-
         plan_output = llm.generate_structured(
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
+            system_prompt=PLANNER_SYSTEM_PROMPT,
+            user_prompt=f"User Task:\n{state['user_prompt']}",
             schema=PlannerOutput,
             demo_builder=lambda: build_demo_plan(state["user_prompt"]),
         )
@@ -126,7 +98,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
 
         subtasks = state["subtasks"]
         for idx, sub in enumerate(subtasks):
-            if sub["status"] == "pending" and _dependencies_satisfied(sub, subtasks):
+            if sub["status"] == "pending" and dependencies_satisfied(sub, subtasks):
                 callbacks.on_activity(
                     "system",
                     "task_delegated",
@@ -171,11 +143,6 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         memory = dict(state["shared_memory"])
         prior_research = list(memory.get("research_findings", []))
 
-        system_prompt = (
-            "You are a Researcher Agent in AgentFlow. Gather thorough, accurate, structured "
-            "information, facts, context, and constraints for your assigned subtask. "
-            "Build upon prior shared memory without repeating it verbatim."
-        )
         user_prompt = (
             f"Overall Goal: {state['user_prompt']}\n"
             f"Subtask Step {subtask['step_index']}: {subtask['title']}\n"
@@ -184,7 +151,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         )
 
         output = llm.generate_structured(
-            system_prompt=system_prompt,
+            system_prompt=RESEARCHER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             schema=ResearchOutput,
             demo_builder=lambda: build_demo_research(
@@ -241,11 +208,6 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         prior_analysis = list(memory.get("analysis_insights", []))
         review_feedback = memory.get("review_feedback")
 
-        system_prompt = (
-            "You are an Analyst Agent in AgentFlow. Interpret the collected research in shared memory, "
-            "identify patterns, trade-offs, risks, and produce concrete, actionable recommendations. "
-            "If reviewer feedback is present, directly address every gap identified."
-        )
         user_prompt = (
             f"Overall Goal: {state['user_prompt']}\n"
             f"Subtask Step {subtask['step_index']}: {subtask['title']}\n"
@@ -255,7 +217,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         )
 
         output = llm.generate_structured(
-            system_prompt=system_prompt,
+            system_prompt=ANALYST_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             schema=AnalysisOutput,
             demo_builder=lambda: build_demo_analysis(
@@ -318,12 +280,6 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         prior_code = list(memory.get("code_artifacts", []))
         review_feedback = memory.get("review_feedback")
 
-        system_prompt = (
-            "You are the Builder Agent (Code Builder) in AgentFlow. Using the research and analysis "
-            "in shared memory, write complete, clean, runnable source code files (no placeholders or TODO stubs). "
-            "Provide exact filenames, language identifiers, and clear run instructions. "
-            "If reviewer feedback is present, fix every code or edge-case gap identified."
-        )
         user_prompt = (
             f"Overall Goal: {state['user_prompt']}\n"
             f"Subtask Step {subtask['step_index']}: {subtask['title']}\n"
@@ -334,7 +290,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         )
 
         output = llm.generate_structured(
-            system_prompt=system_prompt,
+            system_prompt=BUILDER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             schema=BuilderOutput,
             demo_builder=lambda: build_demo_builder_output(state["user_prompt"]),
@@ -380,13 +336,6 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         memory = dict(state["shared_memory"])
         subtasks = [dict(s) for s in state["subtasks"]]
 
-        system_prompt = (
-            "You are the Reviewer Agent in AgentFlow. Critically evaluate all research findings, "
-            "analytical outputs, and any generated code artifacts against the original user task for "
-            "accuracy, completeness, and actionability. Approve if quality_score >= 80 and no critical "
-            "gaps remain; otherwise set approved=false, pick revision_agent ('researcher', 'analyst', or 'builder'), "
-            "and provide clear revision_instructions."
-        )
         user_prompt = (
             f"Original Task: {state['user_prompt']}\n"
             f"Revision Iteration: {state['revision_count']} of {state['max_revisions']}\n\n"
@@ -396,7 +345,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         )
 
         review = llm.generate_structured(
-            system_prompt=system_prompt,
+            system_prompt=REVIEWER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             schema=ReviewOutput,
             demo_builder=lambda: build_demo_review(state["revision_count"]),
@@ -461,13 +410,6 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         callbacks.on_agent_start("synthesizer", "Synthesizing final structured response.")
         memory = state["shared_memory"]
 
-        system_prompt = (
-            "You are the Final Synthesizer in AgentFlow. Combine the validated outputs from the "
-            "Planner, Researcher, Analyst, Builder, and Reviewer agents into a clear, well-structured Markdown "
-            "response for the user. Include an Executive Summary, Key Findings, Analysis & Recommendations, "
-            "any Generated Code blocks (with filenames and run instructions) if code_artifacts exist, "
-            "and a brief Quality Note."
-        )
         user_prompt = (
             f"Task Title: {state['task_title']}\n"
             f"Original Request: {state['user_prompt']}\n\n"
@@ -475,7 +417,7 @@ def build_agentflow_graph(llm: AgentLLMClient, callbacks: WorkflowCallbacks):
         )
 
         final_markdown = llm.generate_text(
-            system_prompt=system_prompt,
+            system_prompt=SYNTHESIZER_SYSTEM_PROMPT,
             user_prompt=user_prompt,
             demo_builder=lambda: build_demo_final_response(
                 prompt=state["user_prompt"],
